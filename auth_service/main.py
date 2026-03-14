@@ -1,7 +1,9 @@
+import asyncio
 from datetime import timedelta
-from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
+from typing import List, Dict
 import auth, models, schemas, database
 
 app = FastAPI(title="Auth Service")
@@ -60,3 +62,77 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
 @app.get("/users/me")
 async def read_users_me(current_user: models.User = Depends(auth.get_current_user)):
     return current_user
+
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: Dict[int, WebSocket] = {}
+
+    async def connect(self, websocket: WebSocket, user_id: int):
+        await websocket.accept()
+        self.active_connections[user_id] = websocket
+
+    def disconnect(self, user_id: int):
+        if user_id in self.active_connections:
+            del self.active_connections[user_id]
+
+    async def send_personal_message(self, message: str, user_id: int):
+        websocket = self.active_connections.get(user_id)
+        if websocket:
+            await websocket.send_text(message)
+
+manager = ConnectionManager()
+
+@app.websocket("/ws/{user_id}")
+async def websocket_endpoint(websocket: WebSocket, user_id: int, db: Session = Depends(get_db)):
+    await manager.connect(websocket, user_id)
+    try:
+        while True:
+            data = await websocket.receive_text()
+            # Здесь можно обрабатывать входящие сообщения от клиента
+    except WebSocketDisconnect:
+        manager.disconnect(user_id)
+
+@app.post("/chats/", response_model=schemas.ChatResponse)
+def create_chat(chat: schemas.ChatCreate, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
+    # Проверяем, что пользователь входит в список участников
+    if current_user.id not in chat.user_ids:
+        raise HTTPException(status_code=400, detail="User must be in chat members")
+    
+    db_chat = models.Chat(name=chat.name, is_group=len(chat.user_ids) > 2)
+    db.add(db_chat)
+    db.commit()
+    
+    # Добавляем участников
+    for user_id in chat.user_ids:
+        member = models.ChatMember(chat_id=db_chat.id, user_id=user_id)
+        db.add(member)
+    db.commit()
+    return db_chat
+
+@app.get("/chats/{chat_id}/messages")
+def get_messages(chat_id: int, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
+    # Проверяем доступ пользователя к чату
+    chat_member = db.query(models.ChatMember).filter(
+        models.ChatMember.chat_id == chat_id,
+        models.ChatMember.user_id == current_user.id
+    ).first()
+    if not chat_member:
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    messages = db.query(models.Message).filter(models.Message.chat_id == chat_id).all()
+    return messages
+
+@app.post("/messages/")
+def send_message(message: schemas.MessageCreate, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
+    db_message = models.Message(content=message.content, sender_id=current_user.id, chat_id=message.chat_id)
+    db.add(db_message)
+    db.commit()
+    
+    # Отправляем уведомление через WebSocket
+    chat = db.query(models.Chat).filter(models.Chat.id == message.chat_id).first()
+    for member in chat.users:
+        if member.id != current_user.id:  # не отправляем отправителю
+            asyncio.create_task(manager.send_personal_message(
+                f"New message in chat {chat.id}", member.id
+            ))
+    return {"status": "sent"}
