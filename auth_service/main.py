@@ -1,5 +1,6 @@
 import asyncio
 from datetime import timedelta
+import json
 from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
@@ -88,7 +89,7 @@ class ConnectionManager:
         if websocket:
             await websocket.send_text(message)
 
-    async def broadcast_message(self, message: dict, chat_id: int):
+    async def broadcast_message(self, message: dict, chat_id: int, db: Session):
         """Отправляет сообщение всем участникам чата"""
         chat = db.query(models.Chat).filter(models.Chat.id == chat_id).first()
         for member in chat.users:
