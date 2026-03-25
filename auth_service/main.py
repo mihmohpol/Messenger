@@ -5,6 +5,14 @@ from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from typing import List, Dict
 import auth, models, schemas, database
+from sqlalchemy import create_engine
+from database import Base
+
+# В начале файла, после импорта
+engine = create_engine("sqlite:///./auth.db")  # используйте тот же URL, что и в database.py
+
+# Перед запуском приложения
+Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="Auth Service")
 
@@ -123,16 +131,66 @@ def get_messages(chat_id: int, current_user: models.User = Depends(auth.get_curr
     return messages
 
 @app.post("/messages/")
-def send_message(message: schemas.MessageCreate, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
-    db_message = models.Message(content=message.content, sender_id=current_user.id, chat_id=message.chat_id)
+async def send_message(
+    message: schemas.MessageCreate,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Проверяем доступ к чату
+    chat_member = db.query(models.ChatMember).filter(
+        models.ChatMember.chat_id == message.chat_id,
+        models.ChatMember.user_id == current_user.id
+    ).first()
+    if not chat_member:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    # Создаём сообщение
+    db_message = models.Message(
+        content=message.content,
+        sender_id=current_user.id,
+        chat_id=message.chat_id
+    )
     db.add(db_message)
     db.commit()
-    
-    # Отправляем уведомление через WebSocket
+    db.refresh(db_message)
+
+    # Отправляем через WebSocket всем участникам чата (кроме отправителя)
     chat = db.query(models.Chat).filter(models.Chat.id == message.chat_id).first()
     for member in chat.users:
-        if member.id != current_user.id:  # не отправляем отправителю
-            asyncio.create_task(manager.send_personal_message(
-                f"New message in chat {chat.id}", member.id
-            ))
-    return {"status": "sent"}
+        if member.id != current_user.id:
+            await manager.send_personal_message(
+                f"New message from {current_user.email}",
+                member.id
+            )
+
+    return {"status": "sent", "message_id": db_message.id}
+
+@app.get("/chats/")
+def get_user_chats(current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
+    # Получаем чаты пользователя через связь many-to-many
+    chats = db.query(models.Chat).join(models.ChatMember).filter(
+        models.ChatMember.user_id == current_user.id
+    ).all()
+    return chats
+
+@app.put("/messages/{message_id}/read")
+def mark_as_read(
+    message_id: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db)
+):
+    message = db.query(models.Message).filter(models.Message.id == message_id).first()
+    if not message:
+        raise HTTPException(status_code=404, detail="Message not found")
+
+    # Проверяем, что пользователь — участник чата
+    chat_member = db.query(models.ChatMember).filter(
+        models.ChatMember.chat_id == message.chat_id,
+        models.ChatMember.user_id == current_user.id
+    ).first()
+    if not chat_member:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    message.read = True
+    db.commit()
+    return {"status": "marked as read"}
