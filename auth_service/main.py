@@ -1,7 +1,7 @@
 import asyncio
 from datetime import timedelta
 import json
-from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, status, WebSocket, WebSocketDisconnect, File
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from typing import List, Dict
@@ -211,3 +211,14 @@ def mark_as_read(
     message.read = True
     db.commit()
     return {"status": "marked as read"}
+
+@app.post("/upload/media/")
+async def upload_media(
+    file: UploadFile = File(...),
+    current_user: models.User = Depends(auth.get_current_user)
+):
+    # Сохраняем файл локально или в облачное хранилище
+    file_location = f"media/{file.filename}"
+    with open(file_location, "wb+") as file_object:
+        file_object.write(file.file.read())
+    return {"file_url": file_location}

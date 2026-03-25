@@ -1,3 +1,4 @@
+from fastapi import UploadFile
 from pydantic import BaseModel
 from typing import Optional
 from pydantic import BaseModel
@@ -30,8 +31,9 @@ class ChatResponse(BaseModel):
     created_at: datetime
 
 class MessageCreate(BaseModel):
-    content: str
+    content: str = None
     chat_id: int
+    media_file: Optional[UploadFile] = None  # для загрузки файлов
 
 class MessageResponse(BaseModel):
     id: int
