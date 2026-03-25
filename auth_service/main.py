@@ -88,6 +88,14 @@ class ConnectionManager:
         if websocket:
             await websocket.send_text(message)
 
+    async def broadcast_message(self, message: dict, chat_id: int):
+        """Отправляет сообщение всем участникам чата"""
+        chat = db.query(models.Chat).filter(models.Chat.id == chat_id).first()
+        for member in chat.users:
+            websocket = self.active_connections.get(member.id)
+            if websocket:
+                await websocket.send_text(json.dumps(message))
+
 manager = ConnectionManager()
 
 @app.websocket("/ws/{user_id}")
@@ -96,7 +104,15 @@ async def websocket_endpoint(websocket: WebSocket, user_id: int, db: Session = D
     try:
         while True:
             data = await websocket.receive_text()
-            # Здесь можно обрабатывать входящие сообщения от клиента
+            # Обрабатываем входящие сообщения (например, подтверждение доставки)
+            message_data = json.loads(data)
+            if message_data.get("type") == "delivery_confirmation":
+                # Обновляем статус доставки в БД
+                message_id = message_data["message_id"]
+                db_message = db.query(models.Message).filter(models.Message.id == message_id).first()
+                if db_message:
+                    db_message.delivered = True
+                    db.commit()
     except WebSocketDisconnect:
         manager.disconnect(user_id)
 
